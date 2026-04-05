@@ -104,9 +104,12 @@ class WifiDirectService {
     }
   }
 
-  Future<Map<String, dynamic>?> startHotspot() async {
+  Future<Map<String, dynamic>?> startHotspot({String? ssid, String? password}) async {
     try {
-      final result = await _channel.invokeMethod('startHotspot');
+      final result = await _channel.invokeMethod('startHotspot', {
+        'ssid': ssid,
+        'password': password,
+      });
       return Map<String, dynamic>.from(result);
     } catch (e) {
       return null;

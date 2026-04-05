@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../providers/app_provider.dart';
 import '../models/device_model.dart';
@@ -183,6 +184,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildMainContent(AppProvider provider) {
     if (provider.isWindows) {
+      if (provider.hotspotSsid.isNotEmpty) {
+        return SliverToBoxAdapter(child: _buildHotspotView(provider));
+      }
+
       if (provider.scanResults.isEmpty) {
         return SliverFillRemaining(
           hasScrollBody: false,
@@ -194,10 +199,21 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 16),
                 const Text('No Wi-Fi networks found'),
                 const SizedBox(height: 32),
-                ElevatedButton.icon(
-                  onPressed: () => provider.startDiscovery(),
-                  icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('Scan for Networks'),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: () => provider.startDiscovery(),
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('Scan'),
+                    ),
+                    const SizedBox(width: 16),
+                    ElevatedButton.icon(
+                      onPressed: () => provider.generatePCConfig(),
+                      icon: const Icon(Icons.qr_code_rounded),
+                      label: const Text('Host Share'),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -391,7 +407,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           ElevatedButton(
             onPressed: () {
-              context.read<AppProvider>().enableHotspot('YegnShare', '');
+              context.read<AppProvider>().enableHotspot(ssid: 'YegnShare', password: '');
               Navigator.pop(context);
             },
             child: const Text('Start Hotspot'),
@@ -402,9 +418,55 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _showScanner(BuildContext context) {
-    // Mobile Scanner implementation would go here
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Scanner implementation in progress...')),
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => Container(
+        height: MediaQuery.of(context).size.height * 0.8,
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: Column(
+          children: [
+            const SizedBox(height: 16),
+            const Text(
+              'Scan Connection QR',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 16),
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: MobileScanner(
+                  onDetect: (capture) {
+                    final List<Barcode> barcodes = capture.barcodes;
+                    for (final barcode in barcodes) {
+                      final String? code = barcode.rawValue;
+                      if (code != null && code.startsWith('WIFI:')) {
+                        // WIFI:S:ssid;T:WPA;P:pass;;
+                        final ssidMatch = RegExp(r'S:([^;]+);').firstMatch(code);
+                        final passMatch = RegExp(r'P:([^;]+);').firstMatch(code);
+                        
+                        if (ssidMatch != null && passMatch != null) {
+                          final ssid = ssidMatch.group(1)!;
+                          final pass = passMatch.group(1)!;
+                          
+                          Navigator.pop(context);
+                          context.read<AppProvider>().enableHotspot(ssid: ssid, password: pass);
+                          return;
+                        }
+                      }
+                    }
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(height: 32),
+          ],
+        ),
+      ),
     );
   }
 

@@ -58,7 +58,11 @@ class MainActivity : FlutterActivity() {
                 val isGroupOwner = call.argument<Boolean>("isGroupOwner")
                 connectToDevice(macAddress ?: "", isGroupOwner ?: false, result)
             }
-            "startHotspot" -> startHotspot(result)
+            "startHotspot" -> {
+                val ssid = call.argument<String>("ssid")
+                val password = call.argument<String>("password")
+                startHotspot(ssid, password, result)
+            }
             "disconnect" -> disconnect(result)
             "log" -> {
                 val msg = call.arguments as String
@@ -113,7 +117,7 @@ class MainActivity : FlutterActivity() {
         })
     }
 
-    private fun startHotspot(result: MethodChannel.Result) {
+    private fun startHotspot(ssid: String?, password: String?, result: MethodChannel.Result) {
         val wifiManager = getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             wifiManager.startLocalOnlyHotspot(object : android.net.wifi.WifiManager.LocalOnlyHotspotCallback() {

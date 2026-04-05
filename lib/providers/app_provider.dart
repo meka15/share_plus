@@ -99,11 +99,37 @@ class AppProvider extends ChangeNotifier {
     }
   }
 
+  bool _isWaitingForPhone = false;
+  bool get isWaitingForPhone => _isWaitingForPhone;
+
   void generatePCConfig() {
     const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
     final random = DateTime.now().millisecondsSinceEpoch;
     _hotspotSsid = 'Yegn_${(random % 10000).toString()}';
     _hotspotPassword = List.generate(10, (index) => chars[(random + index) % chars.length]).join();
+    _isWaitingForPhone = true;
+    _autoConnectToMyHotspot();
+    notifyListeners();
+  }
+
+  Future<void> _autoConnectToMyHotspot() async {
+    while (_isWaitingForPhone && _connectionStatus != ConnectionStatus.connected) {
+      await scanWindowsWifi();
+      if (_scanResults.contains(_hotspotSsid)) {
+        final success = await connectToWindowsHotspot(_hotspotSsid, _hotspotPassword);
+        if (success) {
+          _isWaitingForPhone = false;
+          _hotspotSsid = ''; // Clear after connect
+          break;
+        }
+      }
+      await Future.delayed(const Duration(seconds: 5));
+    }
+  }
+
+  void stopWaitingForPhone() {
+    _isWaitingForPhone = false;
+    _hotspotSsid = '';
     notifyListeners();
   }
 
@@ -135,12 +161,12 @@ class AppProvider extends ChangeNotifier {
     return await _wifiService.sendFile(file, targetIp, port);
   }
 
-  Future<void> enableHotspot(String ssid, String password) async {
-    final result = await _wifiService.startHotspot();
+  Future<void> enableHotspot({String? ssid, String? password}) async {
+    final result = await _wifiService.startHotspot(ssid: ssid, password: password);
     if (result != null) {
       _isHotspotMode = true;
-      _hotspotSsid = result['ssid'] ?? ssid;
-      _hotspotPassword = result['password'] ?? password;
+      _hotspotSsid = result['ssid'] ?? ssid ?? '';
+      _hotspotPassword = result['password'] ?? password ?? '';
       _serverIp = '192.168.43.1';
       startServer();
       notifyListeners();
