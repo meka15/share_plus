@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../providers/app_provider.dart';
 import '../models/device_model.dart';
@@ -417,7 +418,34 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _showScanner(BuildContext context) {
+  Future<void> _showScanner(BuildContext context) async {
+    var status = await Permission.camera.status;
+    print('Camera status: $status');
+    
+    if (status.isPermanentlyDenied) {
+      if (context.mounted) {
+        showDialog(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Permission Required'),
+            content: const Text('Camera access is permanently denied. Please enable it in app settings.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              ElevatedButton(onPressed: () => openAppSettings(), child: const Text('App Settings')),
+            ],
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!status.isGranted) {
+      status = await Permission.camera.request();
+    }
+
+    if (!status.isGranted) return;
+    if (!context.mounted) return;
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -444,6 +472,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     final List<Barcode> barcodes = capture.barcodes;
                     for (final barcode in barcodes) {
                       final String? code = barcode.rawValue;
+                      print('Scanned QR: $code');
                       if (code != null && code.startsWith('WIFI:')) {
                         // WIFI:S:ssid;T:WPA;P:pass;;
                         final ssidMatch = RegExp(r'S:([^;]+);').firstMatch(code);
