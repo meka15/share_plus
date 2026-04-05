@@ -58,7 +58,13 @@ class MainActivity : FlutterActivity() {
                 val isGroupOwner = call.argument<Boolean>("isGroupOwner")
                 connectToDevice(macAddress ?: "", isGroupOwner ?: false, result)
             }
+            "startHotspot" -> startHotspot(result)
             "disconnect" -> disconnect(result)
+            "log" -> {
+                val msg = call.arguments as String
+                android.util.Log.d("YegnShare", msg)
+                result.success(true)
+            }
             else -> result.notImplemented()
         }
     }
@@ -105,6 +111,47 @@ class MainActivity : FlutterActivity() {
                 result.error("CONNECTION_FAILED", "Failed to connect: $reason", null)
             }
         })
+    }
+
+    private fun startHotspot(result: MethodChannel.Result) {
+        val wifiManager = getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            wifiManager.startLocalOnlyHotspot(object : android.net.wifi.WifiManager.LocalOnlyHotspotCallback() {
+                override fun onStarted(reservation: android.net.wifi.WifiManager.LocalOnlyHotspotReservation) {
+                    super.onStarted(reservation)
+                    
+                    var ssid: String? = null
+                    var passphrase: String? = null
+                    
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val config = reservation.softApConfiguration
+                        ssid = config.ssid
+                        passphrase = config.passphrase
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val config = reservation.wifiConfiguration
+                        ssid = config?.SSID
+                        passphrase = config?.preSharedKey
+                    }
+                    
+                    result.success(mapOf(
+                        "ssid" to ssid,
+                        "password" to passphrase
+                    ))
+                }
+
+                override fun onStopped() {
+                    super.onStopped()
+                }
+
+                override fun onFailed(reason: Int) {
+                    super.onFailed(reason)
+                    result.error("HOTSPOT_FAILED", "Failed starting hotspot: $reason", null)
+                }
+            }, android.os.Handler(Looper.getMainLooper()))
+        } else {
+            result.error("VERSION_NOT_SUPPORTED", "Local hotspot requires Android 8+", null)
+        }
     }
 
     private fun disconnect(result: MethodChannel.Result) {
@@ -156,7 +203,14 @@ class MainActivity : FlutterActivity() {
                     }
                     wifiP2pInfo?.let { info ->
                         if (info.groupFormed) {
-                            channel?.invokeMethod("onConnectionChanged", mapOf("status" to 3))
+                            val ip = info.groupOwnerAddress?.hostAddress
+                            channel?.invokeMethod("onConnectionChanged", mapOf(
+                                "status" to 3,
+                                "ownerIp" to ip,
+                                "isGroupOwner" to info.isGroupOwner
+                            ))
+                        } else {
+                            channel?.invokeMethod("onConnectionChanged", mapOf("status" to 0))
                         }
                     }
                 }

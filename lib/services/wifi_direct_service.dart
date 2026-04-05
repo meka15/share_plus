@@ -32,6 +32,7 @@ class WifiDirectService {
   int _serverPort = 8888;
 
   Future<bool> initialize() async {
+    if (!Platform.isAndroid) return true;
     try {
       await _channel.invokeMethod('initialize');
       _channel.setMethodCallHandler(_handleMethodCall);
@@ -50,7 +51,20 @@ class WifiDirectService {
         break;
       case 'onConnectionChanged':
         final status = ConnectionStatus.values[call.arguments['status'] ?? 0];
-        _connectionController.add(status);
+        final ownerIp = call.arguments['ownerIp'];
+        final isGroupOwner = call.arguments['isGroupOwner'] ?? false;
+        
+        if (status == ConnectionStatus.connected && ownerIp != null) {
+          _isServer = isGroupOwner;
+          if (_isServer) {
+            startServer();
+          }
+          _connectionController.add(status);
+          // Special event to notify about IP
+          _channel.invokeMethod('log', 'Connected. Owner IP: $ownerIp, Am I owner: $_isServer');
+        } else {
+          _connectionController.add(status);
+        }
         break;
     }
   }
@@ -90,6 +104,15 @@ class WifiDirectService {
     }
   }
 
+  Future<Map<String, dynamic>?> startHotspot() async {
+    try {
+      final result = await _channel.invokeMethod('startHotspot');
+      return Map<String, dynamic>.from(result);
+    } catch (e) {
+      return null;
+    }
+  }
+
   Future<void> disconnect() async {
     try {
       await _channel.invokeMethod('disconnect');
@@ -123,90 +146,135 @@ class WifiDirectService {
   List<int> _receivedData = [];
 
   Future<void> _handleClientConnection(Socket client) async {
-    _receivedData = [];
+    String? fileName;
+    int? totalBytes;
+    int receivedBytes = 0;
+    IOSink? fileSink;
+    bool headerProcessed = false;
+    List<int> headerBuffer = [];
+
     client.listen(
-      (data) {
-        _receivedData.addAll(data);
+      (data) async {
+        if (!headerProcessed) {
+          headerBuffer.addAll(data);
+          if (headerBuffer.length >= 8) {
+            final byteData = ByteData.sublistView(Uint8List.fromList(headerBuffer));
+            final totalLen = byteData.getUint32(0, Endian.big);
+            final nameLen = byteData.getUint32(4, Endian.big);
+            
+            if (headerBuffer.length >= 8 + nameLen) {
+              fileName = String.fromCharCodes(headerBuffer.sublist(8, 8 + nameLen));
+              totalBytes = totalLen - nameLen;
+              headerProcessed = true;
+              
+              final downloadsDir = Directory('/storage/emulated/0/Download');
+              final file = File('${downloadsDir.path}/$fileName');
+              fileSink = file.openWrite();
+              
+              final remainingData = headerBuffer.sublist(8 + nameLen);
+              if (remainingData.isNotEmpty) {
+                fileSink!.add(remainingData);
+                receivedBytes += remainingData.length;
+                _transferController.add(TransferProgress(
+                  fileName: fileName!,
+                  totalBytes: totalBytes!,
+                  transferredBytes: receivedBytes,
+                  status: TransferStatus.transferring,
+                ));
+              }
+            }
+          }
+        } else {
+          fileSink!.add(data);
+          receivedBytes += data.length;
+          _transferController.add(TransferProgress(
+            fileName: fileName!,
+            totalBytes: totalBytes!,
+            transferredBytes: receivedBytes,
+            status: TransferStatus.transferring,
+          ));
+        }
       },
-      onDone: () {
-        _processReceivedData(Uint8List.fromList(_receivedData));
+      onDone: () async {
+        await fileSink?.flush();
+        await fileSink?.close();
+        if (fileName != null && totalBytes != null) {
+          _transferController.add(TransferProgress(
+            fileName: fileName!,
+            totalBytes: totalBytes!,
+            transferredBytes: totalBytes!,
+            status: TransferStatus.completed,
+          ));
+        }
       },
       onError: (e) {
-        _transferController.add(
-          TransferProgress(
-            fileName: '',
-            totalBytes: 0,
-            transferredBytes: 0,
-            status: TransferStatus.failed,
-          ),
-        );
+        fileSink?.close();
+        _transferController.add(TransferProgress(
+          fileName: fileName ?? 'Unknown',
+          totalBytes: totalBytes ?? 0,
+          transferredBytes: receivedBytes,
+          status: TransferStatus.failed,
+        ));
       },
-    );
-  }
-
-  Future<void> _processReceivedData(Uint8List data) async {
-    if (data.length < 8) return;
-    final byteData = ByteData.sublistView(data);
-    final fileNameLength = byteData.getUint32(4, Endian.big);
-    final fileName = String.fromCharCodes(data.sublist(8, 8 + fileNameLength));
-    final fileData = data.sublist(8 + fileNameLength);
-    final downloadsDir = Directory('/storage/emulated/0/Download');
-    final file = File('${downloadsDir.path}/$fileName');
-    await file.writeAsBytes(fileData);
-    _transferController.add(
-      TransferProgress(
-        fileName: fileName,
-        totalBytes: fileData.length,
-        transferredBytes: fileData.length,
-        status: TransferStatus.completed,
-      ),
     );
   }
 
   Future<bool> sendFile(File file, String targetIp, int port) async {
     try {
-      _transferController.add(
-        TransferProgress(
-          fileName: file.path.split('/').last,
-          totalBytes: file.lengthSync(),
-          transferredBytes: 0,
-          status: TransferStatus.transferring,
-        ),
-      );
-      final socket = await Socket.connect(targetIp, port);
       final fileName = file.path.split('/').last;
-      final fileData = await file.readAsBytes();
-      final byteData = ByteData(4 + 4 + fileName.length + fileData.length);
-      byteData.setUint32(0, fileName.length + fileData.length, Endian.big);
-      byteData.setUint32(4, fileName.length, Endian.big);
-      int offset = 8;
-      for (int i = 0; i < fileName.length; i++) {
-        byteData.setUint8(offset++, fileName.codeUnitAt(i));
+      final fileLength = await file.length();
+      
+      _transferController.add(TransferProgress(
+        fileName: fileName,
+        totalBytes: fileLength,
+        transferredBytes: 0,
+        status: TransferStatus.transferring,
+      ));
+
+      final socket = await Socket.connect(targetIp, port);
+      
+      // Header: [Total Length (4) | FileName Length (4) | FileName (N)]
+      final nameBytes = fileName.codeUnits;
+      final header = ByteData(8 + nameBytes.length);
+      header.setUint32(0, nameBytes.length + fileLength, Endian.big);
+      header.setUint32(4, nameBytes.length, Endian.big);
+      for (int i = 0; i < nameBytes.length; i++) {
+        header.setUint8(8 + i, nameBytes[i]);
       }
-      for (int i = 0; i < fileData.length; i++) {
-        byteData.setUint8(offset++, fileData[i]);
+      
+      socket.add(header.buffer.asUint8List());
+      
+      final stream = file.openRead();
+      int sentBytes = 0;
+      
+      await for (final chunk in stream) {
+        socket.add(chunk);
+        sentBytes += chunk.length;
+        _transferController.add(TransferProgress(
+          fileName: fileName,
+          totalBytes: fileLength,
+          transferredBytes: sentBytes,
+          status: TransferStatus.transferring,
+        ));
       }
-      socket.add(byteData.buffer.asUint8List());
+      
       await socket.flush();
       await socket.close();
-      _transferController.add(
-        TransferProgress(
-          fileName: fileName,
-          totalBytes: fileData.length,
-          transferredBytes: fileData.length,
-          status: TransferStatus.completed,
-        ),
-      );
+      
+      _transferController.add(TransferProgress(
+        fileName: fileName,
+        totalBytes: fileLength,
+        transferredBytes: fileLength,
+        status: TransferStatus.completed,
+      ));
       return true;
     } catch (e) {
-      _transferController.add(
-        TransferProgress(
-          fileName: file.path.split('/').last,
-          totalBytes: 0,
-          transferredBytes: 0,
-          status: TransferStatus.failed,
-        ),
-      );
+      _transferController.add(TransferProgress(
+        fileName: file.path.split('/').last,
+        totalBytes: 0,
+        transferredBytes: 0,
+        status: TransferStatus.failed,
+      ));
       return false;
     }
   }

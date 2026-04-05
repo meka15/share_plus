@@ -1,9 +1,12 @@
 import 'package:flutter/foundation.dart';
 import '../models/device_model.dart';
 import '../services/wifi_direct_service.dart';
+import '../services/windows_service.dart';
+import 'dart:io';
 
 class AppProvider extends ChangeNotifier {
   final WifiDirectService _wifiService = WifiDirectService();
+  final WindowsWifiService _windowsService = WindowsWifiService();
 
   List<WifiDevice> _devices = [];
   ConnectionStatus _connectionStatus = ConnectionStatus.disconnected;
@@ -12,6 +15,8 @@ class AppProvider extends ChangeNotifier {
   String _hotspotSsid = '';
   String _hotspotPassword = '';
   String _serverIp = '';
+  List<String> _scanResults = [];
+  bool _isWindows = Platform.isWindows;
 
   List<WifiDevice> get devices => _devices;
   ConnectionStatus get connectionStatus => _connectionStatus;
@@ -20,6 +25,11 @@ class AppProvider extends ChangeNotifier {
   String get hotspotSsid => _hotspotSsid;
   String get hotspotPassword => _hotspotPassword;
   String get serverIp => _serverIp;
+  List<String> get scanResults => _scanResults;
+  bool get isWindows => _isWindows;
+
+  bool _isReceiveMode = false;
+  bool get isReceiveMode => _isReceiveMode;
 
   AppProvider() {
     _initStreams();
@@ -44,14 +54,57 @@ class AppProvider extends ChangeNotifier {
 
   Future<void> initialize() async {
     await _wifiService.initialize();
+    if (Platform.isWindows) {
+      await updateWindowsIP();
+    }
+  }
+
+  Future<void> updateWindowsIP() async {
+    final ip = await _windowsService.getLocalIP();
+    if (ip != null) {
+      _serverIp = ip;
+      notifyListeners();
+    }
+  }
+
+  Future<void> scanWindowsWifi() async {
+    _scanResults = await _windowsService.scanHotspots();
+    notifyListeners();
+  }
+
+  Future<bool> connectToWindowsHotspot(String ssid, String password) async {
+    _connectionStatus = ConnectionStatus.connecting;
+    notifyListeners();
+    
+    final success = await _windowsService.connectToHotspot(ssid, password);
+    if (success) {
+      _connectionStatus = ConnectionStatus.connected;
+      // Wait for network assignment
+      await Future.delayed(const Duration(seconds: 3));
+      await updateWindowsIP();
+      _serverIp = '192.168.43.1'; // Standard Android hotspot host IP
+      return true;
+    } else {
+      _connectionStatus = ConnectionStatus.error;
+      notifyListeners();
+      return false;
+    }
   }
 
   Future<void> startDiscovery() async {
-    await _wifiService.startDiscovery();
+    if (Platform.isWindows) {
+      scanWindowsWifi();
+    } else {
+      await _wifiService.startDiscovery();
+    }
   }
 
-  Future<void> stopDiscovery() async {
-    await _wifiService.stopDiscovery();
+  void generatePCConfig() {
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    final random = DateTime.now().millisecondsSinceEpoch;
+    _hotspotSsid = 'Yegn_${(random % 10000).toString()}';
+    _hotspotPassword = List.generate(10, (index) => chars[(random + index) % chars.length]).join();
+    notifyListeners();
   }
 
   Future<bool> connectToDevice(WifiDevice device) async {
@@ -60,12 +113,20 @@ class AppProvider extends ChangeNotifier {
 
   Future<void> disconnect() async {
     await _wifiService.disconnect();
+    if (Platform.isWindows) {
+      _connectionStatus = ConnectionStatus.disconnected;
+      notifyListeners();
+    }
   }
 
   Future<bool> startServer() async {
     final success = await _wifiService.startServer();
     if (success) {
-      _serverIp = '192.168.49.1';
+      if (Platform.isAndroid) {
+        _serverIp = _isHotspotMode ? '192.168.43.1' : '192.168.49.1';
+      } else {
+        await updateWindowsIP();
+      }
     }
     return success;
   }
@@ -75,11 +136,15 @@ class AppProvider extends ChangeNotifier {
   }
 
   Future<void> enableHotspot(String ssid, String password) async {
-    _isHotspotMode = true;
-    _hotspotSsid = ssid;
-    _hotspotPassword = password;
-    _serverIp = '192.168.43.1';
-    notifyListeners();
+    final result = await _wifiService.startHotspot();
+    if (result != null) {
+      _isHotspotMode = true;
+      _hotspotSsid = result['ssid'] ?? ssid;
+      _hotspotPassword = result['password'] ?? password;
+      _serverIp = '192.168.43.1';
+      startServer();
+      notifyListeners();
+    }
   }
 
   Future<void> disableHotspot() async {
@@ -87,6 +152,16 @@ class AppProvider extends ChangeNotifier {
     _hotspotSsid = '';
     _hotspotPassword = '';
     _serverIp = '';
+    notifyListeners();
+  }
+
+  Future<void> toggleReceiveMode() async {
+    _isReceiveMode = !_isReceiveMode;
+    if (_isReceiveMode) {
+      await startServer();
+    } else {
+      await _wifiService.stopServer();
+    }
     notifyListeners();
   }
 

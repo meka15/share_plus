@@ -40,46 +40,53 @@ class WindowsReceiver:
                     
     def handle_client(self, client_socket, address):
         try:
-            data = b''
-            while True:
-                chunk = client_socket.recv(4096)
-                if not chunk:
-                    break
-                data += chunk
-                if len(data) > 8:
-                    try:
-                        total_len = struct.unpack('>I', data[:4])[0]
-                        if len(data) >= total_len + 4:
-                            break
-                    except:
-                        pass
-                        
-            if len(data) >= 8:
-                byte_data = bytearray(data)
-                total_len = struct.unpack('>I', byte_data[:4])[0]
-                file_name_len = struct.unpack('>I', byte_data[4:8])[0]
+            # Read header (first 8 bytes)
+            header = self.recv_all(client_socket, 8)
+            if not header:
+                return
                 
-                file_name_bytes = data[8:8 + file_name_len]
-                file_name = file_name_bytes.decode('utf-8')
-                
-                file_data = data[8 + file_name_len:]
-                file_path = os.path.join(DOWNLOAD_FOLDER, file_name)
-                
-                with open(file_path, 'wb') as f:
-                    f.write(file_data)
+            total_len = struct.unpack('>I', header[0:4])[0]
+            name_len = struct.unpack('>I', header[4:8])[0]
+            
+            # Read filename
+            name_bytes = self.recv_all(client_socket, name_len)
+            file_name = name_bytes.decode('utf-8')
+            
+            file_data_len = total_len - name_len
+            file_path = os.path.join(DOWNLOAD_FOLDER, file_name)
+            
+            print(f"[+] Receiving: {file_name} ({file_data_len / (1024*1024):.2f} MB)")
+            
+            received_bytes = 0
+            with open(file_path, 'wb') as f:
+                while received_bytes < file_data_len:
+                    chunk_size = min(4096, file_data_len - received_bytes)
+                    chunk = client_socket.recv(chunk_size)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    received_bytes += len(chunk)
                     
-                size_mb = len(file_data) / (1024 * 1024)
-                print(f"[+] Received: {file_name} ({size_mb:.2f} MB)")
-                print(f"[+] Saved to: {file_path}")
+            if received_bytes == file_data_len:
+                print(f"[+] Successfully received: {file_name}")
                 client_socket.send(b"OK")
             else:
-                print("[-] Invalid data received")
+                print(f"[-] Transfer interrupted: {file_name}")
                 
         except Exception as e:
             print(f"[-] Error handling client: {e}")
         finally:
             client_socket.close()
             print(f"[-] Connection closed: {address}")
+
+    def recv_all(self, sock, n):
+        data = bytearray()
+        while len(data) < n:
+            packet = sock.recv(n - len(data))
+            if not packet:
+                return None
+            data.extend(packet)
+        return data
             
     def stop(self):
         self.running = False
